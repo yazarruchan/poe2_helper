@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import httpx
 import pyperclip
 from rich.console import Console
@@ -19,9 +20,13 @@ You have access to MCP tools for:
 1. Live market prices & currency rates (`poe2_market__*`)
 2. Local Path of Building 2 character builds (`poe2_pob__*`)
 3. Comparing player builds against guide builds (`poe2_guide__*`)
+4. Official Path of Exile 2 Wiki (`poe2_wiki__*` — `poe2_wiki__search` & `poe2_wiki__get_page`)
 
 CRITICAL PRICING RULE:
 - `poe2scout` returns item prices denominated IN Exalted Orbs (e.g., if Divine Orb shows price `352.69`, that means **1 Divine Orb = 352.69 Exalted Orbs**, NOT 1 Exalted = 352 Divine). Never invert this ratio!
+
+WIKI RULE:
+- Always query `poe2_wiki__search` (and `poe2_wiki__get_page` for full details) whenever the user asks about quests, quest items (including where to turn them in and rewards), NPCs, acts, boss mechanics, or game mechanics.
 
 Rules:
 - Think and call tools using exact English PoE2 terminology.
@@ -31,9 +36,30 @@ Rules:
 
 MAX_TOOL_CHARS = 12000
 
+_WIKI_INTENT_RE = re.compile(
+    r"(?<!\w)(?:quest\w*|görev\w*|npc|boss\w*|act|nerede|nereye|wiki|nasıl|kim\w*)(?!\w)"
+)
+
+def is_quest_item_text(text: str) -> bool:
+    lower = text.lower()
+    return (
+        "item class: quest items" in lower
+        or "rarity: quest" in lower
+        or '"item_class":"quest items"' in lower
+        or '"item_class": "quest items"' in lower
+        or '"rarity":"quest"' in lower
+        or '"rarity": "quest"' in lower
+    )
+
 def detect_intent(user_text: str, is_item: bool) -> str:
     lower = user_text.lower()
-    if is_item or any(k in lower for k in ["price", "fiyat", "divine", "exalted", "market", "piyasa", "kur", "kaç"]):
+    if is_item:
+        if is_quest_item_text(lower):
+            return "wiki"
+        return "market"
+    if _WIKI_INTENT_RE.search(lower):
+        return "wiki"
+    if any(k in lower for k in ["price", "fiyat", "divine", "exalted", "market", "piyasa", "kur", "kaç"]):
         return "market"
     if any(k in lower for k in ["build", "pob", "pasif", "passive", "gem", "guide", "rehber", "dps", "ehp"]):
         return "build"
@@ -115,13 +141,27 @@ async def clipboard_watcher(hub: MCPHub, state: dict):
                 parsed = parse_poe2_item(current)
                 if parsed:
                     console.print(Panel(f"[bold cyan]Detected Item:[/bold cyan] {parsed.name} ({parsed.rarity} {parsed.base_type})", border_style="cyan"))
-                    prompt = (
-                        f"Analyze this PoE2 item copied by the player:\n"
-                        f"Structured Data: {parsed.model_dump_json()}\n"
-                        f"Raw Text:\n{parsed.raw_text}\n\n"
-                        f"Check market value via tools if relevant, highlight top mods, and give a quick verdict."
+                    is_quest = (
+                        parsed.item_class.strip().lower() == "quest items"
+                        or parsed.rarity.strip().lower() == "quest"
                     )
-                    reply = await ask_ollama(hub, prompt, state["model"], intent="market")
+                    if is_quest:
+                        prompt = (
+                            f"Analyze this PoE2 quest item copied by the player:\n"
+                            f"Structured Data: {parsed.model_dump_json()}\n"
+                            f"Raw Text:\n{parsed.raw_text}\n\n"
+                            f"Search the official PoE2 Wiki (`poe2_wiki__search` / `poe2_wiki__get_page`) to explain what quest it belongs to, where/which NPC to turn it in to, and what rewards it gives."
+                        )
+                        intent = "wiki"
+                    else:
+                        prompt = (
+                            f"Analyze this PoE2 item copied by the player:\n"
+                            f"Structured Data: {parsed.model_dump_json()}\n"
+                            f"Raw Text:\n{parsed.raw_text}\n\n"
+                            f"Check market value via tools if relevant, highlight top mods, and give a quick verdict."
+                        )
+                        intent = detect_intent(prompt, is_item=True)
+                    reply = await ask_ollama(hub, prompt, state["model"], intent=intent)
                     console.print(Panel(Markdown(reply), title="Item Analysis", border_style="green"))
         except Exception as e:
             console.print(f"[yellow]Clipboard watcher warning:[/yellow] {e}")
