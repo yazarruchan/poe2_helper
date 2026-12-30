@@ -7,6 +7,7 @@ import {
   Keyboard,
   Loader2,
   MessageSquarePlus,
+  Shield,
   Sparkles,
   Trash2,
   WifiOff,
@@ -254,11 +255,26 @@ export function LiveItemTab({
         {/* AI Analysis Panel */}
         <section className="rounded-lg border border-[#c8a45c]/28 bg-[#120e0b]/85 p-3">
           <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#c8a45c]/18 pb-1.5">
-            <div className="flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-[#e8c56b]" />
-              <span className="font-poe text-xs font-semibold text-[#e8c56b]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#e8c56b]" />
+              <span className="font-poe text-xs font-semibold text-[#e8c56b] shrink-0">
                 AI Analysis
               </span>
+              {activeEntry.active_build && (
+                <span
+                  title={
+                    activeEntry.matched_slots?.length
+                      ? `Compared vs ${activeEntry.matched_slots.join(", ")}`
+                      : `Evaluated for ${activeEntry.active_build}`
+                  }
+                  className="inline-flex min-w-0 items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-200"
+                >
+                  <Shield className="h-2.5 w-2.5 shrink-0" />
+                  <span className="max-w-[100px] truncate">
+                    {activeEntry.active_build.replace(/\.xml$/i, "")}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 text-[9.5px] text-[#a99a82]">

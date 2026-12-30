@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchHealth } from "../api";
+import { fetchBuilds, fetchHealth, updateActiveBuild } from "../api";
 import {
   API_BASE,
   PRIMARY_MODEL,
+  type BuildSummary,
   type ConnectionStatus,
   type ItemEntry,
   type SSEAnalysisEvent,
+  type SSEBuildChangedEvent,
   type SSEConnectedEvent,
   type SSEErrorEvent,
   type SSEItemEvent,
@@ -26,6 +28,14 @@ interface BackendEventsState {
   setSelectedItemId: (id: string | null) => void;
   removeItem: (id: string) => void;
   clearItems: () => void;
+  availableBuilds: string[];
+  activeBuild: string | null;
+  targetGuide: string | null;
+  buildSummary: BuildSummary | null;
+  buildBusy: boolean;
+  refreshBuilds: () => Promise<void>;
+  selectActiveBuild: (buildName: string | null) => Promise<void>;
+  saveTargetGuide: (guide: string | null) => Promise<void>;
 }
 
 export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
@@ -40,6 +50,12 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
   const [items, setItems] = useState<ItemEntry[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
 
+  const [availableBuilds, setAvailableBuilds] = useState<string[]>([]);
+  const [activeBuild, setActiveBuild] = useState<string | null>(null);
+  const [targetGuide, setTargetGuide] = useState<string | null>(null);
+  const [buildSummary, setBuildSummary] = useState<BuildSummary | null>(null);
+  const [buildBusy, setBuildBusy] = useState<boolean>(false);
+
   const onNewItemRef = useRef(onNewItem);
   onNewItemRef.current = onNewItem;
 
@@ -49,14 +65,23 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
     let reconnectTimer: number | null = null;
     let attempt = 0;
 
-    const loadHealth = async () => {
+    const loadMeta = async () => {
       try {
-        const health = await fetchHealth();
+        const [health, buildsResp] = await Promise.all([
+          fetchHealth(),
+          fetchBuilds().catch(() => null),
+        ]);
         if (disposed) return;
         setActiveModel(health.active_model);
         setDefaultLeague(health.default_league);
         setMcpServers(health.connected_mcp_servers);
         setToolCount(health.tool_count);
+        if (buildsResp) {
+          setAvailableBuilds(buildsResp.builds);
+          setActiveBuild(buildsResp.active_build);
+          setTargetGuide(buildsResp.target_guide);
+          setBuildSummary(buildsResp.summary);
+        }
       } catch {
         // Backend may still be booting; SSE reconnect loop will retry.
       }
@@ -79,10 +104,13 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
           if (Array.isArray(data.connected_mcp_servers)) {
             setMcpServers(data.connected_mcp_servers);
           }
+          if ("active_build" in data) setActiveBuild(data.active_build ?? null);
+          if ("target_guide" in data) setTargetGuide(data.target_guide ?? null);
+          if ("summary" in data) setBuildSummary(data.summary ?? null);
         } catch {
           // ignore malformed payload
         }
-        void loadHealth();
+        void loadMeta();
       });
 
       source.addEventListener("item", (evt) => {
@@ -93,11 +121,12 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
             id: data.id,
             timestamp: data.timestamp,
             source: data.source,
+            active_build: data.active_build ?? null,
+            matched_slots: data.matched_slots ?? [],
             item: data.item,
             status: "analyzing",
           };
           setItems((prev) => {
-            // Mark any prior analyzing entry as cancelled/superseded cleanly? Keep history neat.
             const filtered = prev.filter((x) => x.id !== data.id);
             return [entry, ...filtered].slice(0, MAX_ITEM_HISTORY);
           });
@@ -118,6 +147,8 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
               id: data.id,
               timestamp: data.timestamp,
               source: data.source,
+              active_build: data.active_build ?? null,
+              matched_slots: data.matched_slots ?? [],
               item: data.item,
               status: "done",
               model: data.model,
@@ -129,6 +160,20 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
             return prev.map((x) => (x.id === data.id ? updated : x));
           });
           setSelectedItemId((cur) => cur ?? data.id);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+
+      source.addEventListener("build_changed", (evt) => {
+        if (disposed) return;
+        try {
+          const data = JSON.parse(
+            (evt as MessageEvent).data,
+          ) as SSEBuildChangedEvent;
+          setActiveBuild(data.active_build ?? null);
+          setTargetGuide(data.target_guide ?? null);
+          setBuildSummary(data.summary ?? null);
         } catch {
           // ignore malformed payload
         }
@@ -183,7 +228,7 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
       };
     };
 
-    void loadHealth();
+    void loadMeta();
     connect();
 
     return () => {
@@ -206,6 +251,45 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
     setSelectedItemId(null);
   }, []);
 
+  const refreshBuilds = useCallback(async () => {
+    setBuildBusy(true);
+    try {
+      const resp = await fetchBuilds();
+      setAvailableBuilds(resp.builds);
+      setActiveBuild(resp.active_build);
+      setTargetGuide(resp.target_guide);
+      setBuildSummary(resp.summary);
+      if (resp.active_build) {
+        const refreshed = await updateActiveBuild({ active_build: resp.active_build });
+        setBuildSummary(refreshed.summary);
+      }
+    } finally {
+      setBuildBusy(false);
+    }
+  }, []);
+
+  const selectActiveBuild = useCallback(async (buildName: string | null) => {
+    setBuildBusy(true);
+    try {
+      const resp = await updateActiveBuild({ active_build: buildName });
+      setActiveBuild(resp.active_build);
+      setTargetGuide(resp.target_guide);
+      setBuildSummary(resp.summary);
+    } finally {
+      setBuildBusy(false);
+    }
+  }, []);
+
+  const saveTargetGuide = useCallback(async (guide: string | null) => {
+    setBuildBusy(true);
+    try {
+      const resp = await updateActiveBuild({ target_guide: guide });
+      setTargetGuide(resp.target_guide);
+    } finally {
+      setBuildBusy(false);
+    }
+  }, []);
+
   return {
     connectionStatus,
     activeModel,
@@ -218,5 +302,13 @@ export function useBackendEvents(onNewItem?: () => void): BackendEventsState {
     setSelectedItemId,
     removeItem,
     clearItems,
+    availableBuilds,
+    activeBuild,
+    targetGuide,
+    buildSummary,
+    buildBusy,
+    refreshBuilds,
+    selectActiveBuild,
+    saveTargetGuide,
   };
 }

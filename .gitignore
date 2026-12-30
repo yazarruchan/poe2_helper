@@ -8,6 +8,7 @@ poe2-tools/
 # 2. Sensitive / Local Configs
 # ==========================================
 .agents/mcp_config.json
+backend/build_state.json
 .env
 *.local
 

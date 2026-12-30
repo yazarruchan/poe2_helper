@@ -1,6 +1,10 @@
 import {
   API_BASE,
+  type ActiveBuildResponse,
+  type AnalyzeBuildMode,
+  type AnalyzeBuildResponse,
   type AskResponse,
+  type BuildsResponse,
   type HealthResponse,
   type ModelSwitchResponse,
 } from "./types";
@@ -45,6 +49,48 @@ export async function switchModel(model: string): Promise<ModelSwitchResponse> {
   });
   if (!resp.ok) throw new Error(await parseError(resp));
   return (await resp.json()) as ModelSwitchResponse;
+}
+
+export async function fetchBuilds(): Promise<BuildsResponse> {
+  const resp = await fetch(`${API_BASE}/builds`);
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return (await resp.json()) as BuildsResponse;
+}
+
+export async function updateActiveBuild(payload: {
+  active_build?: string | null;
+  target_guide?: string | null;
+}): Promise<ActiveBuildResponse> {
+  const resp = await fetch(`${API_BASE}/active-build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return (await resp.json()) as ActiveBuildResponse;
+}
+
+export async function analyzeBuild(
+  mode: AnalyzeBuildMode,
+  model?: string,
+): Promise<AnalyzeBuildResponse> {
+  const body: { mode: AnalyzeBuildMode; model?: string } = { mode };
+  if (model) body.model = model;
+
+  const resp = await fetch(`${API_BASE}/analyze-build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return (await resp.json()) as AnalyzeBuildResponse;
+}
+
+export function formatCompactNumber(val?: number): string {
+  if (val === undefined || Number.isNaN(val)) return "—";
+  if (Math.abs(val) >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
+  if (Math.abs(val) >= 10_000) return `${(val / 1_000).toFixed(1)}k`;
+  return Math.round(val).toLocaleString();
 }
 
 export function isTauriRuntime(): boolean {

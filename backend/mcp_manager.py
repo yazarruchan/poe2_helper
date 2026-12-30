@@ -28,6 +28,7 @@ class MCPHub:
             "poe2_market__get_landing_splash_info",
             "poe2_market__get_item_filters",
             "poe2_market__get_item_base_types",
+            "poe2_pob__analyze_items",  # Returns "empty" for all slots on PoE2 v1.0+ XML; backend injects parsed equipped_items directly.
         }
         servers = load_mcp_servers()
         for server_name, cfg in servers.items():
@@ -201,8 +202,14 @@ class MCPHub:
         """Filters tools by intent so Ollama stays fast and accurate."""
         if intent == "market":
             prefixes = ("poe2_market__",)
+        elif intent == "market_build":
+            prefixes = ("poe2_market__", "poe2_pob__")
         elif intent == "build":
             prefixes = ("poe2_pob__", "poe2_guide__")
+        elif intent == "build_audit":
+            prefixes = ("poe2_pob__", "poe2_wiki__")
+        elif intent == "build_guide":
+            prefixes = ("poe2_pob__", "poe2_guide__", "poe2_wiki__")
         elif intent == "wiki":
             prefixes = ("poe2_wiki__",)
         else:

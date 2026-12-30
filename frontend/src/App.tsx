@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Lock, MessageSquare, ScrollText } from "lucide-react";
-import { askAssistant, isTauriRuntime, switchModel } from "./api";
+import { Lock, MessageSquare, ScrollText, Shield } from "lucide-react";
+import {
+  analyzeBuild,
+  askAssistant,
+  isTauriRuntime,
+  switchModel,
+} from "./api";
+import { BuildCoachTab } from "./components/BuildCoachTab";
 import { ChatTab } from "./components/ChatTab";
 import { Header } from "./components/Header";
 import { LiveItemTab } from "./components/LiveItemTab";
@@ -11,10 +17,13 @@ import {
   FAST_MODEL,
   PRIMARY_MODEL,
   type ActiveTab,
+  type AnalyzeBuildMode,
   type ChatMessage,
+  type CoachResult,
 } from "./types";
 
 const CHAT_STORAGE_KEY = "poe2_helper_chat_messages_v1";
+const COACH_STORAGE_KEY = "poe2_helper_coach_results_v1";
 
 function loadPersistedMessages(): ChatMessage[] {
   try {
@@ -24,6 +33,19 @@ function loadPersistedMessages(): ChatMessage[] {
     return Array.isArray(parsed) ? (parsed as ChatMessage[]) : [];
   } catch {
     return [];
+  }
+}
+
+function loadPersistedCoachResults(): Partial<Record<AnalyzeBuildMode, CoachResult>> {
+  try {
+    const raw = window.localStorage.getItem(COACH_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object"
+      ? (parsed as Partial<Record<AnalyzeBuildMode, CoachResult>>)
+      : {};
+  } catch {
+    return {};
   }
 }
 
@@ -41,6 +63,14 @@ export default function App() {
   );
   const [chatLoading, setChatLoading] = useState(false);
 
+  // Persisted Build Coach results per mode
+  const [coachResults, setCoachResults] = useState<
+    Partial<Record<AnalyzeBuildMode, CoachResult>>
+  >(loadPersistedCoachResults);
+  const [coachLoadingMode, setCoachLoadingMode] =
+    useState<AnalyzeBuildMode | null>(null);
+  const [coachError, setCoachError] = useState<string | null>(null);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -48,9 +78,20 @@ export default function App() {
         JSON.stringify(chatMessages),
       );
     } catch {
-      // Ignore storage quota or private-mode errors
+      // Ignore storage errors
     }
   }, [chatMessages]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        COACH_STORAGE_KEY,
+        JSON.stringify(coachResults),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [coachResults]);
 
   const handleNewItem = useCallback(() => {
     setActiveTab((tab) => {
@@ -71,6 +112,14 @@ export default function App() {
     setSelectedItemId,
     removeItem,
     clearItems,
+    availableBuilds,
+    activeBuild,
+    targetGuide,
+    buildSummary,
+    buildBusy,
+    refreshBuilds,
+    selectActiveBuild,
+    saveTargetGuide,
   } = useBackendEvents(handleNewItem);
 
   // Sync click-through state from Rust global hotkey (Alt+X)
@@ -92,6 +141,11 @@ export default function App() {
       unlisten?.();
     };
   }, []);
+
+  const showTempError = (err: unknown, fallback: string) => {
+    setStatusError(err instanceof Error ? err.message : fallback);
+    window.setTimeout(() => setStatusError(null), 4000);
+  };
 
   const handleSendMessage = useCallback(
     async (prompt: string) => {
@@ -145,6 +199,35 @@ export default function App() {
     }
   }, []);
 
+  const handleRunCoach = useCallback(
+    async (mode: AnalyzeBuildMode) => {
+      if (coachLoadingMode) return;
+      setCoachLoadingMode(mode);
+      setCoachError(null);
+      try {
+        const resp = await analyzeBuild(mode, activeModel);
+        setCoachResults((prev) => ({
+          ...prev,
+          [mode]: {
+            mode: resp.mode,
+            active_build: resp.active_build,
+            target_guide: resp.target_guide,
+            model: resp.model,
+            response: resp.response,
+            timestamp: new Date().toISOString(),
+          },
+        }));
+      } catch (err) {
+        setCoachError(
+          err instanceof Error ? err.message : "Failed to run Build Coach.",
+        );
+      } finally {
+        setCoachLoadingMode(null);
+      }
+    },
+    [activeModel, coachLoadingMode],
+  );
+
   const handleToggleModel = async () => {
     if (switchingModel) return;
     const target = activeModel === FAST_MODEL ? PRIMARY_MODEL : FAST_MODEL;
@@ -154,12 +237,29 @@ export default function App() {
       const resp = await switchModel(target);
       setActiveModel(resp.active_model);
     } catch (err) {
-      setStatusError(
-        err instanceof Error ? err.message : "Failed to switch model",
-      );
-      window.setTimeout(() => setStatusError(null), 3500);
+      showTempError(err, "Failed to switch model");
     } finally {
       setSwitchingModel(false);
+    }
+  };
+
+  const handleSelectBuild = (buildName: string | null) => {
+    void selectActiveBuild(buildName).catch((err) =>
+      showTempError(err, "Failed to update active build"),
+    );
+  };
+
+  const handleRefreshBuilds = () => {
+    void refreshBuilds().catch((err) =>
+      showTempError(err, "Failed to refresh builds"),
+    );
+  };
+
+  const handleSaveTargetGuide = async (guide: string | null) => {
+    try {
+      await saveTargetGuide(guide);
+    } catch (err) {
+      showTempError(err, "Failed to save target guide");
     }
   };
 
@@ -175,10 +275,7 @@ export default function App() {
       });
       setClickThrough(applied);
     } catch (err) {
-      setStatusError(
-        err instanceof Error ? err.message : "Failed to toggle click-through",
-      );
-      window.setTimeout(() => setStatusError(null), 3500);
+      showTempError(err, "Failed to toggle click-through");
     }
   };
 
@@ -208,7 +305,7 @@ export default function App() {
           clickThrough ? "poe-panel-locked" : ""
         }`}
       >
-        {/* Draggable Title Bar & Controls */}
+        {/* Draggable Title Bar, Controls & Active Build Selector */}
         <Header
           connectionStatus={connectionStatus}
           defaultLeague={defaultLeague}
@@ -218,6 +315,12 @@ export default function App() {
           clickThrough={clickThrough}
           onToggleClickThrough={() => void handleToggleClickThrough()}
           onHide={() => void handleHide()}
+          availableBuilds={availableBuilds}
+          activeBuild={activeBuild}
+          buildSummary={buildSummary}
+          buildBusy={buildBusy}
+          onSelectBuild={handleSelectBuild}
+          onRefreshBuilds={handleRefreshBuilds}
         />
 
         {/* Click-Through Lock Banner */}
@@ -242,34 +345,47 @@ export default function App() {
         )}
 
         {/* Tab Bar */}
-        <nav className="grid grid-cols-2 border-b border-[#c8a45c]/22 bg-black/30 px-2 pt-1.5 shrink-0">
+        <nav className="grid grid-cols-3 border-b border-[#c8a45c]/22 bg-black/30 px-1.5 pt-1.5 shrink-0">
           <button
             type="button"
             onClick={() => openTab("item")}
-            className={`relative flex items-center justify-center gap-1.5 rounded-t-md border-b-2 px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+            className={`relative flex items-center justify-center gap-1 rounded-t-md border-b-2 px-2 py-1.5 text-[11.5px] font-medium transition cursor-pointer ${
               activeTab === "item"
                 ? "border-[#e8c56b] bg-[#c8a45c]/10 text-[#f2d88f]"
                 : "border-transparent text-[#9f917a] hover:text-[#dfd4be]"
             }`}
           >
-            <ScrollText className="h-3.5 w-3.5" />
-            <span>Live Item</span>
+            <ScrollText className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Live Item</span>
             {unreadItem && (
-              <span className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]" />
+              <span className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)] shrink-0" />
             )}
           </button>
 
           <button
             type="button"
+            onClick={() => openTab("coach")}
+            className={`flex items-center justify-center gap-1 rounded-t-md border-b-2 px-2 py-1.5 text-[11.5px] font-medium transition cursor-pointer ${
+              activeTab === "coach"
+                ? "border-[#e8c56b] bg-[#c8a45c]/10 text-[#f2d88f]"
+                : "border-transparent text-[#9f917a] hover:text-[#dfd4be]"
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Build Coach</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => openTab("chat")}
-            className={`flex items-center justify-center gap-1.5 rounded-t-md border-b-2 px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1 rounded-t-md border-b-2 px-2 py-1.5 text-[11.5px] font-medium transition cursor-pointer ${
               activeTab === "chat"
                 ? "border-[#e8c56b] bg-[#c8a45c]/10 text-[#f2d88f]"
                 : "border-transparent text-[#9f917a] hover:text-[#dfd4be]"
             }`}
           >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Assistant Chat</span>
+            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Chat</span>
           </button>
         </nav>
 
@@ -285,6 +401,20 @@ export default function App() {
               onRemoveItem={removeItem}
               onClearItems={clearItems}
               onAskFollowUp={handleAskFollowUp}
+            />
+          ) : activeTab === "coach" ? (
+            <BuildCoachTab
+              availableBuilds={availableBuilds}
+              activeBuild={activeBuild}
+              targetGuide={targetGuide}
+              buildSummary={buildSummary}
+              buildBusy={buildBusy}
+              activeModel={activeModel}
+              coachResults={coachResults}
+              coachLoadingMode={coachLoadingMode}
+              coachError={coachError}
+              onSaveTargetGuide={handleSaveTargetGuide}
+              onRunCoach={handleRunCoach}
             />
           ) : (
             <ChatTab

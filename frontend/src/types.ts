@@ -25,6 +25,63 @@ export interface HealthResponse {
   connected_mcp_servers: string[];
   tool_count: number;
   default_league: string;
+  active_build?: string | null;
+  target_guide?: string | null;
+}
+
+export interface BuildSkillGroup {
+  index: number;
+  label: string;
+  slot: string;
+  gems: string[];
+}
+
+export interface BuildSummary {
+  build_name: string;
+  class_name: string;
+  ascendancy: string;
+  level: number | null;
+  main_skill: string;
+  passive_count: number;
+  stats: Record<string, number>;
+  skill_groups: BuildSkillGroup[];
+  equipped_slots: string[];
+  updated_at?: string;
+}
+
+export interface BuildsResponse {
+  builds: string[];
+  pob_directory: string;
+  active_build: string | null;
+  target_guide: string | null;
+  summary: BuildSummary | null;
+  updated_at: string | null;
+}
+
+export interface ActiveBuildResponse {
+  active_build: string | null;
+  target_guide: string | null;
+  summary: BuildSummary | null;
+  updated_at: string | null;
+}
+
+export type AnalyzeBuildMode = "audit" | "passives" | "guide";
+
+export interface AnalyzeBuildResponse {
+  mode: AnalyzeBuildMode;
+  active_build: string;
+  target_guide: string | null;
+  model: string;
+  response: string;
+}
+
+export interface CoachResult {
+  mode: AnalyzeBuildMode;
+  active_build: string;
+  target_guide: string | null;
+  model: string;
+  response: string;
+  timestamp: string;
 }
 
 export interface AskResponse {
@@ -43,12 +100,24 @@ export interface SSEConnectedEvent {
   active_model: string;
   connected_mcp_servers: string[];
   default_league: string;
+  active_build?: string | null;
+  target_guide?: string | null;
+  summary?: BuildSummary | null;
+}
+
+export interface SSEBuildChangedEvent {
+  active_build: string | null;
+  target_guide: string | null;
+  summary: BuildSummary | null;
+  updated_at: string | null;
 }
 
 export interface SSEItemEvent {
   id: string;
   timestamp: string;
   source: "hotkey" | "poll" | string;
+  active_build?: string | null;
+  matched_slots?: string[];
   item: ParsedPoE2Item;
 }
 
@@ -57,6 +126,8 @@ export interface SSEAnalysisEvent {
   timestamp: string;
   source: "hotkey" | "poll" | string;
   model: string;
+  active_build?: string | null;
+  matched_slots?: string[];
   item: ParsedPoE2Item;
   analysis: string;
 }
@@ -79,6 +150,8 @@ export interface ItemEntry {
   id: string;
   timestamp: string;
   source: string;
+  active_build?: string | null;
+  matched_slots?: string[];
   item: ParsedPoE2Item;
   status: "analyzing" | "done" | "error";
   model?: string;
@@ -96,4 +169,4 @@ export interface ChatMessage {
 }
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
-export type ActiveTab = "item" | "chat";
+export type ActiveTab = "item" | "chat" | "coach";
